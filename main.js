@@ -1504,7 +1504,8 @@ ipcMain.handle("run-daily-import", async (event, folder, force) => {
         lastImported: imported.length,
         lastError: errors.length ? { at, message: `${errors.length} submission${errors.length === 1 ? "" : "s"} couldn't be imported (${failed}).` } : null,
       });
-      return { ran: true, imported: imported.length, failed: errors.length };
+      // The paths let the window say which of them look like duplicates.
+      return { ran: true, imported: imported.length, importedPaths: imported.map((i) => i.path), failed: errors.length };
     } catch (e) {
       const message = e.message || String(e);
       updateDailyImport(folder, { lastError: { at: new Date().toISOString(), message } });

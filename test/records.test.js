@@ -84,3 +84,36 @@ test("the summary counts each application in the month and week it was entered",
   assert.ok(years.includes(new Date().getFullYear()) && years.includes(2025), "every year entered in, and this one");
   assert.deepEqual(years, [...years].sort((a, b) => b - a), "newest first");
 });
+
+test("a possible duplicate is matched on the first and last words of the name", () => {
+  const { nameMatchKey } = require("../renderer/application-form.js");
+  assert.equal(nameMatchKey("Amos Beiler"), "amos beiler");
+  assert.equal(nameMatchKey("Amos K. Beiler"), "amos beiler", "a middle name or initial doesn't count");
+  assert.equal(nameMatchKey("Amos King Beiler"), "amos beiler");
+  assert.equal(nameMatchKey("  AMOS   beiler "), "amos beiler", "nor case or spacing");
+  assert.equal(nameMatchKey("Beiler, Amos K"), "amos beiler", "last name first, with a comma");
+  assert.equal(nameMatchKey("Amos Beiler Jr."), "amos beiler", "nor a suffix");
+  assert.equal(nameMatchKey("Mary O'Brien"), nameMatchKey("Mary OBrien"));
+  assert.equal(nameMatchKey("Mary Smith-Jones"), "mary jones");
+  assert.equal(nameMatchKey("Amos"), "", "one word has no first and last to compare");
+  assert.equal(nameMatchKey(""), "");
+  assert.equal(nameMatchKey(undefined), "");
+});
+
+test("applications sharing a first and last name are flagged, however they came in", () => {
+  const { findPossibleDuplicates } = require("../renderer/application-form.js");
+  const paper = { name: "Amos Beiler", source: "paper" };
+  const online = { name: "Amos K Beiler", source: "online" };
+  const trackerRow = { name: "beiler, amos", source: "tracker" };
+  const other = { name: "Amos Stoltzfus" };
+  const blank = { name: "" };
+  const found = findPossibleDuplicates([paper, online, trackerRow, other, blank], (r) => r.name);
+  assert.deepEqual(found.get(paper), [online, trackerRow]);
+  assert.deepEqual(found.get(online), [paper, trackerRow]);
+  assert.deepEqual(found.get(trackerRow), [paper, online]);
+  assert.equal(found.has(other), false, "a different last name isn't flagged");
+  assert.equal(found.has(blank), false, "nor a name not typed in yet");
+  assert.equal(found.size, 3);
+  assert.equal(findPossibleDuplicates([{ name: "Ruth Esh" }, { name: "Ruth Ann Esh" }], (r) => r.name).size, 2);
+  assert.equal(findPossibleDuplicates([{ name: "Ruth Esh" }, { name: "Ruth Fisher" }], (r) => r.name).size, 0);
+});

@@ -688,6 +688,29 @@ a:hover { color: var(--text-accent); border-bottom-color: var(--border-rule); }
 .bm-appfields-card .bm-checkbox-label { flex-shrink: 0; }
 .bm-bulk-actions { margin-top: var(--space-3); }
 
+/* ---- Possible duplicates (renderer.js's duplicateFlagHtml / duplicateNoteHtml) ----
+   Same maroon tint as the other warnings. The icon always comes with words
+   (or a title spelling out who it matches), never color alone. */
+.bm-dup-flag {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap;
+  font-size: 11.5px; color: var(--maroon-500); cursor: help;
+}
+.bm-dup-flag svg { flex-shrink: 0; }
+.bm-card-body .bm-dup-flag { margin-top: 3px; }
+.bm-list-name .bm-dup-flag { margin-right: 6px; vertical-align: -2px; }
+.bm-cell-name-wrap { display: flex; align-items: center; gap: 4px; }
+.bm-cell-name-wrap .bm-cell-input { flex: 1; min-width: 0; }
+.bm-dup-note {
+  display: flex; align-items: flex-start; gap: var(--space-2);
+  font-size: 12.5px; line-height: 1.45; color: var(--text-body);
+  background: color-mix(in srgb, var(--maroon-500) 12%, transparent);
+  border-radius: var(--radius-control); padding: var(--space-2) var(--space-3);
+  user-select: text; -webkit-user-select: text;
+}
+.bm-dup-note > svg { color: var(--maroon-500); flex-shrink: 0; margin-top: 2px; }
+.bm-dup-note ul { margin: 2px 0 0; padding-left: 18px; }
+.bm-dup-note--inline { margin-top: 4px; font-size: 12px; }
+
 /* Nothing selected. Two shapes (see renderPreviewEmpty): no folder open at
    all keeps the plain centered icon/message (.bm-preview-empty-inner
    self-centers via margin:auto rather than the parent forcing it, so it

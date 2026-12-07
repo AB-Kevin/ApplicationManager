@@ -1,4 +1,5 @@
 const ICONS = {
+  alert: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
   upload: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
   folder: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`,
   tag: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2H2v10l9.29 9.29a1 1 0 0 0 1.41 0l8.29-8.29a1 1 0 0 0 0-1.41L12 2Z"/><circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/></svg>`,
@@ -174,6 +175,7 @@ const state = {
   mainView: loadMainView(), // "files" | "tracker" | "summary" — the main area's tab, see renderMainTabsHtml
   trackerSearch: "",
   trackerStatus: "all", // "all" or one of STATUSES' keys
+  trackerDuplicatesOnly: false, // show only rows flagged as possible duplicates (see possibleDuplicates)
   trackerSort: { key: "entryDate", dir: "desc" }, // see sortTrackerRows
   summaryYear: new Date().getFullYear(),
   summaryOpenTables: new Set(), // "<plan>|month" / "<plan>|week" keys whose numbers table is expanded under its chart
@@ -774,6 +776,63 @@ function rowForRecord(record) {
 
 function allRows() {
   return [...state.files.filter((f) => !isCanceled(f)).map(rowForFile), ...state.records.map(rowForRecord)];
+}
+
+// ---- Possible duplicates ----
+// Every application that isn't canceled -- file or tracker row, paper or
+// online -- checked against every other by the first and last words of its
+// name (see application-form.js's findPossibleDuplicates). Worked out from
+// what's loaded, so a name typed in on a scanned application is checked as
+// soon as it's saved, and one the daily import brought in as soon as it
+// shows up. Canceling (or deleting) one of the pair is what clears the flag.
+//
+// Row key -> the other rows. One render asks for this once per card or
+// row, so it's worked out once and then forgotten after the current task.
+let duplicateCache = null;
+
+function possibleDuplicates() {
+  if (!duplicateCache) {
+    const found = findPossibleDuplicates(allRows(), (row) => row.record.name);
+    duplicateCache = new Map([...found].map(([row, others]) => [row.key, others]));
+    queueMicrotask(() => (duplicateCache = null));
+  }
+  return duplicateCache;
+}
+
+function duplicatesOfRow(row) {
+  return possibleDuplicates().get(row.key) || [];
+}
+
+// "Amos K Beiler (MAAP, Entered/Beiler.pdf)" -- enough to find the other one.
+function describeDuplicateRow(row) {
+  const where = row.file ? row.file.path : "tracker row, no file";
+  return `${row.record.name} (${[row.record.plan || "no plan", where].join(", ")})`;
+}
+
+function duplicateTitle(others) {
+  return `Possible duplicate -- same first and last name as:\n${others.map(describeDuplicateRow).join("\n")}`;
+}
+
+// A small flag for a card, list row or tracker cell; "" when there's nothing to flag.
+function duplicateFlagHtml(row, { label = false } = {}) {
+  const others = duplicatesOfRow(row);
+  if (others.length === 0) return "";
+  const title = escapeAttr(duplicateTitle(others));
+  return `<span class="bm-dup-flag" title="${title}" aria-label="${title}">${ICONS.alert}${label ? " Possible duplicate" : ""}</span>`;
+}
+
+// The Application panel's note under the name: who else it might be.
+function duplicateNoteHtml(row) {
+  const others = duplicatesOfRow(row);
+  if (others.length === 0) return "";
+  return `
+    <div class="bm-dup-note bm-appfields-wide" role="note">
+      ${ICONS.alert}
+      <div>
+        <strong>Possible duplicate.</strong> Same first and last name as:
+        <ul>${others.map((o) => `<li>${escapeHtml(describeDuplicateRow(o))}</li>`).join("")}</ul>
+      </div>
+    </div>`;
 }
 
 // A file's comments live in its own metadata; a record-only row's (e.g. an
@@ -2397,11 +2456,18 @@ function trackerFilteredRows() {
   const q = state.trackerSearch.trim().toLowerCase();
   const rows = trackerRowsInScope().filter((row) => {
     if (state.trackerStatus !== "all" && recordStatus(row.record) !== state.trackerStatus) return false;
+    if (state.trackerDuplicatesOnly && duplicatesOfRow(row).length === 0) return false;
     if (!q) return true;
     const r = row.record;
     return [r.name, r.memberId, row.file && row.file.name, ...rowComments(row)].some((s) => s && String(s).toLowerCase().includes(q));
   });
-  return sortTrackerRows(rows);
+  const sorted = sortTrackerRows(rows);
+  // Showing only possible duplicates: keep each set of matching names
+  // together (in the chosen order within a set), so they can be compared.
+  if (!state.trackerDuplicatesOnly) return sorted;
+  const order = new Map(sorted.map((row, i) => [row.key, i]));
+  const key = (row) => nameMatchKey(row.record.name);
+  return sorted.sort((a, b) => key(a).localeCompare(key(b)) || order.get(a.key) - order.get(b.key));
 }
 
 const TRACKER_STATUS_ORDER = { awaiting: 0, pending: 1, complete: 2 };
@@ -2455,7 +2521,7 @@ function renderTrackerRowHtml(row, showPlanCol) {
   return `
     <tr data-row-key="${escapeAttr(row.key)}">
       ${showPlanCol ? `<td><select class="bm-cell-select" id="${id("plan")}" data-cell="plan">${planOptionsHtml(r.plan)}</select></td>` : ""}
-      <td><input class="bm-cell-input" id="${id("name")}" data-cell="name" data-kind="text" value="${escapeAttr(r.name)}" placeholder="${escapeAttr(row.file ? row.file.name : "Name")}" /></td>
+      <td><div class="bm-cell-name-wrap"><input class="bm-cell-input" id="${id("name")}" data-cell="name" data-kind="text" value="${escapeAttr(r.name)}" placeholder="${escapeAttr(row.file ? row.file.name : "Name")}" />${duplicateFlagHtml(row)}</div></td>
       <td><input class="bm-cell-input" id="${id("memberId")}" data-cell="memberId" data-kind="text" value="${escapeAttr(r.memberId)}" /></td>
       <td>
         <div class="bm-cell-date-wrap">
@@ -2495,6 +2561,7 @@ function renderTrackerMain() {
   const counts = { all: scoped.length };
   STATUSES.forEach((s) => (counts[s.key] = scoped.filter((r) => recordStatus(r.record) === s.key).length));
   const unassigned = state.activePlan === null ? state.files.filter((f) => !f.appForm.plan).length : 0;
+  const duplicateCount = scoped.filter((row) => duplicatesOfRow(row).length > 0).length;
   const sort = state.trackerSort;
 
   const main = el(`
@@ -2519,6 +2586,12 @@ function renderTrackerMain() {
               .join("")}
           </div>
         </div>
+        ${
+          duplicateCount || state.trackerDuplicatesOnly
+            ? `<button class="bm-btn bm-btn-sm bm-toolbar-btn ${state.trackerDuplicatesOnly ? "bm-btn-primary" : "bm-btn-secondary"}" id="tracker-duplicates" aria-pressed="${state.trackerDuplicatesOnly}"
+                title="${state.trackerDuplicatesOnly ? "Show every row again" : "Show only rows whose first and last name match another application's"}">${ICONS.alert} Possible duplicates<span class="bm-segmented-count">${duplicateCount}</span></button>`
+            : ""
+        }
         <button class="bm-btn bm-btn-secondary bm-btn-sm bm-toolbar-btn" id="tracker-add-row" title="Add a row with no application file behind it">${ICONS.plus} Add row</button>
         <button class="bm-btn bm-btn-primary bm-btn-sm bm-toolbar-btn" id="tracker-export" ${summaryPlansInScope().length ? "" : "disabled"} title="Save this plan's tracker and summary as an Excel workbook">${ICONS.download} Export to Excel</button>
         <button class="bm-btn bm-btn-ghost bm-btn-sm bm-toolbar-btn" id="undo-btn" ${undoStack.length === 0 ? "disabled" : ""}
@@ -2574,6 +2647,10 @@ function renderTrackerMain() {
       state.trackerStatus = btn.dataset.statusFilter;
       render();
     });
+  });
+  main.querySelector("#tracker-duplicates")?.addEventListener("click", () => {
+    state.trackerDuplicatesOnly = !state.trackerDuplicatesOnly;
+    render();
   });
   main.querySelector("#tracker-add-row").addEventListener("click", addTrackerRow);
   main.querySelector("#tracker-export").addEventListener("click", exportTracker);
@@ -3272,6 +3349,7 @@ function buildGridCard(f, isSelected) {
             ? `<div class="bm-card-app"><span class="bm-status-dot bm-status-dot--${recordStatus(f.appForm)}"></span>${escapeHtml(f.appForm.plan)} · ${statusLabel(recordStatus(f.appForm))}</div>`
             : ""
         }
+        ${isCanceled(f) ? "" : duplicateFlagHtml(rowForFile(f), { label: true })}
         ${f.dir ? `<div class="bm-card-dir" title="${f.dir.replace(/"/g, "&quot;")}">${ICONS.folder} ${f.dir}</div>` : ""}
         ${
           f.tags.length > 0
@@ -3298,7 +3376,7 @@ function buildListRow(f, isSelected) {
   return el(`
     <div class="bm-card bm-list-row ${isSelected ? "selected" : ""}" data-path="${f.path.replace(/"/g, "&quot;")}">
       <div class="bm-list-thumb">${f.ext === ".pdf" ? ICONS.filetext : `<img src="${f.url}" />`}</div>
-      <div class="bm-list-name" title="${f.name.replace(/"/g, "&quot;")}">${f.name}</div>
+      <div class="bm-list-name" title="${f.name.replace(/"/g, "&quot;")}">${isCanceled(f) ? "" : duplicateFlagHtml(rowForFile(f))}${f.name}</div>
       <div class="bm-list-dir" title="${(f.dir || "").replace(/"/g, "&quot;")}">${f.dir ? `${ICONS.folder} ${f.dir}` : ""}</div>
       <div class="bm-list-tags">
         ${f.tags
@@ -4776,7 +4854,26 @@ async function runApiImport() {
   }
 }
 
+// Each waiting submission that shares a first and last name with an
+// application already here -- one typed in by hand from paper, say -- or
+// with another waiting submission: entry id -> what it matches.
+function apiImportDuplicates() {
+  const entries = state.apiImportEntries.map((e) => ({ entry: e }));
+  const found = findPossibleDuplicates([...allRows(), ...entries], (item) => (item.entry ? item.entry.name : item.record.name));
+  const byId = new Map();
+  for (const item of entries) {
+    const others = found.get(item);
+    if (!others) continue;
+    byId.set(
+      item.entry.id,
+      others.map((o) => (o.entry ? `${o.entry.name} (another submission waiting here, #${o.entry.id})` : describeDuplicateRow(o)))
+    );
+  }
+  return byId;
+}
+
 function renderApiImportModal() {
+  const duplicates = apiImportDuplicates();
   const overlay = el(`
     <div class="bm-modal-overlay" id="api-import-overlay">
       <div class="bm-modal bm-api-import-modal">
@@ -4802,7 +4899,17 @@ function renderApiImportModal() {
                         (e) => `
                       <label class="bm-checkbox-label bm-api-import-row">
                         <input type="checkbox" data-entry-id="${e.id}" ${state.apiImportSelected.has(e.id) ? "checked" : ""} />
-                        <span class="bm-api-import-name">${escapeHtml(e.name || `Entry #${e.id}`)}</span>
+                        <span class="bm-api-import-name">
+                          ${escapeHtml(e.name || `Entry #${e.id}`)}
+                          ${
+                            duplicates.has(e.id)
+                              ? `<span class="bm-dup-note bm-dup-note--inline">${ICONS.alert}<span><strong>Possible duplicate</strong> of ${duplicates
+                                  .get(e.id)
+                                  .map(escapeHtml)
+                                  .join("; ")}</span></span>`
+                              : ""
+                          }
+                        </span>
                         <span class="bm-api-import-date">${escapeHtml(e.date || "")}</span>
                       </label>`
                       )
@@ -4861,6 +4968,14 @@ async function maybeRunDailyImport(force = false) {
   if (result.imported > 0) {
     state.dailyImportNotice = `The daily import brought in ${result.imported} new online application${result.imported === 1 ? "" : "s"}. They're in the Inbox.`;
     await refreshFiles(true);
+    // Flagged once they're loaded -- the same check as everywhere else.
+    const flagged = (result.importedPaths || []).filter((p) => duplicatesOfRow({ key: `f:${p}` }).length > 0).length;
+    if (flagged > 0) {
+      state.dailyImportNotice += ` ${flagged === result.imported ? (flagged === 1 ? "It" : "All of them") : flagged} ${
+        flagged === 1 ? "has" : "have"
+      } the same first and last name as another application -- look for the Possible duplicate flag in the Inbox.`;
+      render();
+    }
   } else {
     render();
   }

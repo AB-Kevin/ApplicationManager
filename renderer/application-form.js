@@ -204,6 +204,51 @@ function summaryYears(records) {
   return [...years].sort((a, b) => b - a);
 }
 
+// ---- Possible duplicates ----
+// Two applications are flagged as possibly the same person when the first
+// and last words of their names match -- "Amos Beiler" and "Amos K.
+// Beiler" -- however each came in: scanned on paper and typed in by hand,
+// added as a tracker row, or imported from the online form. It's only a
+// flag for someone to look at; nothing is merged or hidden. Case,
+// punctuation and a trailing Jr/Sr/II/III/IV don't count, and "Beiler,
+// Amos" reads as "Amos Beiler". A one-word name has no first-and-last to
+// compare, so it's never flagged.
+
+const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv"]);
+
+function nameMatchKey(name) {
+  let text = String(name || "").toLowerCase();
+  const parts = text.split(",");
+  if (parts.length === 2 && parts[0].trim() && parts[1].trim()) text = `${parts[1]} ${parts[0]}`;
+  const words = text
+    .replace(/['’.]/g, "") // O'Brien = OBrien, Jr. = Jr
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+  if (words.length > 2 && NAME_SUFFIXES.has(words[words.length - 1])) words.pop();
+  return words.length >= 2 ? `${words[0]} ${words[words.length - 1]}` : "";
+}
+
+// For each of `items` whose name (per `nameOf`) shares a first and last
+// word with another's, the others: Map<item, item[]>. Items with no match
+// aren't in the map.
+function findPossibleDuplicates(items, nameOf) {
+  const byKey = new Map();
+  for (const item of items) {
+    const key = nameMatchKey(nameOf(item));
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(item);
+  }
+  const matches = new Map();
+  for (const group of byKey.values()) {
+    if (group.length < 2) continue;
+    for (const item of group) matches.set(item, group.filter((other) => other !== item));
+  }
+  return matches;
+}
+
 // ---- Application fields (renderer only) ----
 // The record's fields as a small form -- the preview pane's top section for
 // a single selected file (see renderer.js's renderPreviewSingle). `row` is
@@ -228,6 +273,7 @@ function renderApplicationFieldsHtml(row) {
           <label class="bm-field-label" for="app-name">Name</label>
           <input class="bm-input" id="app-name" data-app-field="name" data-kind="text" value="${escapeAttr(rec.name)}" />
         </div>
+        ${duplicateNoteHtml(row)}
         <div class="bm-field">
           <label class="bm-field-label" for="app-member-id">Member ID</label>
           <input class="bm-input" id="app-member-id" data-app-field="memberId" data-kind="text" value="${escapeAttr(rec.memberId)}" />
@@ -286,5 +332,7 @@ if (typeof module !== "undefined" && module.exports) {
     weekStartIso,
     buildPlanSummary,
     summaryYears,
+    nameMatchKey,
+    findPossibleDuplicates,
   };
 }
