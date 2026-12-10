@@ -2341,6 +2341,7 @@ function renderFilesMain() {
           <div class="bm-search-input-wrap">
             ${ICONS.search}
             <input class="bm-input" id="search-input" placeholder="Search files by name…" value="${state.search.replace(/"/g, "&quot;")}" ${state.folder ? "" : "disabled"} />
+            <button type="button" class="bm-search-clear" id="search-clear" title="Clear search" aria-label="Clear search" ${state.search ? "" : "hidden"}>${ICONS.x}</button>
           </div>
         </div>
         <div class="bm-field bm-toolbar-sort">
@@ -2389,11 +2390,29 @@ function renderFilesMain() {
   wireMainTabs(main);
   main.querySelector("#review-mode-btn").addEventListener("click", enterReviewMode);
   const searchInput = main.querySelector("#search-input");
-  searchInput.addEventListener("input", (e) => {
-    state.search = e.target.value;
+  const searchClear = main.querySelector("#search-clear");
+  // Typing only refreshes the grid and rule row (not the toolbar), so the
+  // clear button's visibility is toggled here rather than by a re-render.
+  const applySearch = (value) => {
+    state.search = value;
+    searchClear.hidden = !value;
     const nowFiltered = getFiltered();
     renderRuleRowInto(main, nowFiltered);
     renderGridInto(main.querySelector("#grid-wrap"), nowFiltered);
+  };
+  searchInput.addEventListener("input", (e) => applySearch(e.target.value));
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && searchInput.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      searchInput.value = "";
+      applySearch("");
+    }
+  });
+  searchClear.addEventListener("click", () => {
+    searchInput.value = "";
+    applySearch("");
+    searchInput.focus();
   });
   main.querySelector("#sort-select").addEventListener("change", (e) => {
     setSortBy(e.target.value); // dropdown always names a different column than whatever's active, so this always takes the "switch" branch (that column's natural default direction) — never the toggle branch
@@ -2573,6 +2592,7 @@ function renderTrackerMain() {
           <div class="bm-search-input-wrap">
             ${ICONS.search}
             <input class="bm-input" id="tracker-search" placeholder="Name, member ID, comments, or file…" value="${escapeAttr(state.trackerSearch)}" />
+            <button type="button" class="bm-search-clear" id="tracker-search-clear" title="Clear search" aria-label="Clear search" ${state.trackerSearch ? "" : "hidden"}>${ICONS.x}</button>
           </div>
         </div>
         <div class="bm-field">
@@ -2642,6 +2662,21 @@ function renderTrackerMain() {
     state.trackerSearch = search.value;
     render();
   });
+  // Clearing re-renders too; the click leaves focus on the (now rebuilt)
+  // button, so hand it to the fresh search box explicitly.
+  const clearTrackerSearch = () => {
+    state.trackerSearch = "";
+    render();
+    document.getElementById("tracker-search")?.focus();
+  };
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && search.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearTrackerSearch();
+    }
+  });
+  main.querySelector("#tracker-search-clear").addEventListener("click", clearTrackerSearch);
   main.querySelectorAll("[data-status-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.trackerStatus = btn.dataset.statusFilter;
