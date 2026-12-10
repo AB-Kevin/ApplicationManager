@@ -71,6 +71,9 @@ function createWindow() {
   // Coming back to the window is the most likely moment someone just signed
   // in/out of AB Apps -- see refreshAbAppsName.
   mainWindow.on("focus", () => refreshAbAppsName());
+  // The focus decoy (see nudge-window-focus) is a window too: left open, it
+  // would keep "window-all-closed" from firing and the app from quitting.
+  mainWindow.on("closed", () => destroyFocusDecoy());
 }
 
 nativeTheme.on("updated", () => {
@@ -702,9 +705,42 @@ ipcMain.handle("import-files", async (event, folder, absPaths, destDir) => {
 // hand. Guarded on isFocused() so it never steals focus from another app — it
 // only runs right after a user-initiated action in this window, so it should
 // already be focused; if it somehow isn't, skip rather than risk stealing focus.
+//
+// The focus briefly goes to an invisible, off-screen window of our own (the
+// "decoy") rather than via mainWindow.blur(): on Windows, blur() activates
+// whatever window sits behind this one in the z-order, which visibly flashes
+// that other app to the front for a moment on every refresh.
+let focusDecoy = null;
+
+function getFocusDecoy() {
+  if (focusDecoy && !focusDecoy.isDestroyed()) return focusDecoy;
+  focusDecoy = new BrowserWindow({
+    width: 1,
+    height: 1,
+    x: -32000,
+    y: -32000,
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    skipTaskbar: true, // also keeps it out of Alt+Tab
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  // Shown (it has to be, to take focus) but without activating it, and
+  // nowhere on screen.
+  focusDecoy.showInactive();
+  return focusDecoy;
+}
+
+function destroyFocusDecoy() {
+  if (focusDecoy && !focusDecoy.isDestroyed()) focusDecoy.destroy();
+  focusDecoy = null;
+}
+
 ipcMain.handle("nudge-window-focus", async () => {
   if (!mainWindow || !mainWindow.isFocused()) return;
-  mainWindow.blur();
+  getFocusDecoy().focus();
   mainWindow.focus();
 });
 
@@ -853,7 +889,7 @@ function tagConfigPath(folder) {
 function hideFile(file) {
   if (process.platform !== "win32") return;
   try {
-    execFileSync("attrib", ["+h", file]);
+    execFileSync("attrib", ["+h", file], { windowsHide: true });
   } catch {}
 }
 
@@ -864,7 +900,7 @@ function hideFile(file) {
 function unhideFile(file) {
   if (process.platform !== "win32") return;
   try {
-    execFileSync("attrib", ["-h", file]);
+    execFileSync("attrib", ["-h", file], { windowsHide: true });
   } catch {}
 }
 
