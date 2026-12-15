@@ -206,6 +206,17 @@ function toStringArray(value) {
   return arr.map((v) => v.trim()).filter(Boolean);
 }
 
+// A PDF's Keywords field is one string, written by writeFileMeta as
+// "tag one, tag two". Split on commas (or on semicolons, if another app
+// separated them that way), but never on spaces, so a tag can have spaces.
+function parsePdfKeywords(value) {
+  if (value == null) return [];
+  const text = toStringArray(value).join(", ");
+  const commas = (text.match(/,/g) || []).length;
+  const semis = (text.match(/;/g) || []).length;
+  return toStringArray(text.split(semis > commas ? ";" : ","));
+}
+
 // None of these underlying fields natively support multiple values, so a file's
 // comments are stored as a single string joined with a distinctive separator and
 // split back apart on read. The separator is chosen to still read reasonably if
@@ -244,8 +255,14 @@ async function readFileMeta(full, ext) {
       // disk. "-G" makes exiftool return fully group-qualified keys (e.g.
       // "PDF:Keywords") so the lookup below can never be shadowed by another
       // group's same-named tag.
-      const tags = await exiftool.read(full, ["-G", "-PDF:Keywords", "-PDF:Subject"]);
-      return { tags: toStringArray(tags["PDF:Keywords"]), comments: parseComments(tags["PDF:Subject"]) };
+      //
+      // "-api NoPDFList=1" stops exiftool splitting Keywords into a list
+      // itself: with no comma or semicolon in the string it splits on
+      // whitespace, so a file whose only tag is "Needs Review" came back as
+      // two tags, "Needs" and "Review". parsePdfKeywords splits it instead,
+      // on commas or semicolons only, so tags can contain spaces.
+      const tags = await exiftool.read(full, ["-G", "-api", "NoPDFList=1", "-PDF:Keywords", "-PDF:Subject"]);
+      return { tags: parsePdfKeywords(tags["PDF:Keywords"]), comments: parseComments(tags["PDF:Subject"]) };
     }
     const tags = await exiftool.read(full);
     return { tags: toStringArray(tags.Keywords), comments: parseComments(tags.Comment) };
