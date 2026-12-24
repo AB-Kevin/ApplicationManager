@@ -240,35 +240,61 @@ function parseComments(raw) {
 
 async function readFileMeta(full, ext) {
   try {
-    if (ext === ".pdf") {
-      // Some PDFs (notably ones that have been through a scan/print-to-PDF
-      // driver, e.g. Foxit's PDF printer) carry an embedded XMP metadata
-      // stream alongside the Info dictionary — often with an empty
-      // dc:subject/dc:description left behind by that driver. exiftool's
-      // default read pulls in every tag group, and when an unqualified
-      // "Keywords"/"Subject" name exists in more than one group, it can
-      // resolve to that other (empty) group's value instead of PDF's, even
-      // though we explicitly asked for "-PDF:Keywords"/"-PDF:Subject". The
-      // write always lands correctly in the Info dictionary, so this only
-      // shows up on the read: the tag/comment looks like it was never saved
-      // the next time the folder is refreshed, even though it's still on
-      // disk. "-G" makes exiftool return fully group-qualified keys (e.g.
-      // "PDF:Keywords") so the lookup below can never be shadowed by another
-      // group's same-named tag.
-      //
-      // "-api NoPDFList=1" stops exiftool splitting Keywords into a list
-      // itself: with no comma or semicolon in the string it splits on
-      // whitespace, so a file whose only tag is "Needs Review" came back as
-      // two tags, "Needs" and "Review". parsePdfKeywords splits it instead,
-      // on commas or semicolons only, so tags can contain spaces.
-      const tags = await exiftool.read(full, ["-G", "-api", "NoPDFList=1", "-PDF:Keywords", "-PDF:Subject"]);
-      return { tags: parsePdfKeywords(tags["PDF:Keywords"]), comments: parseComments(tags["PDF:Subject"]) };
-    }
-    const tags = await exiftool.read(full);
-    return { tags: toStringArray(tags.Keywords), comments: parseComments(tags.Comment) };
+    const { tags, comments } = await readFileMetaStrict(full, ext);
+    return { tags, comments };
   } catch {
     return { tags: [], comments: [] };
   }
+}
+
+// Same as readFileMeta, but throws if exiftool can't read the file, and also
+// returns exiftool's warning, if any, so a caller can tell "no tags/comments"
+// apart from "damaged" (see recoverStuckWrite). A truncated file usually
+// doesn't make exiftool error out: it reads as having no tags or comments,
+// with a warning such as "Invalid xref table".
+async function readFileMetaStrict(full, ext) {
+  const result = await readFileMetaRaw(full, ext);
+  if (result.error) throw new Error(result.error);
+  return result;
+}
+
+async function readFileMetaRaw(full, ext) {
+  if (ext === ".pdf") {
+    // Some PDFs (notably ones that have been through a scan/print-to-PDF
+    // driver, e.g. Foxit's PDF printer) carry an embedded XMP metadata
+    // stream alongside the Info dictionary — often with an empty
+    // dc:subject/dc:description left behind by that driver. exiftool's
+    // default read pulls in every tag group, and when an unqualified
+    // "Keywords"/"Subject" name exists in more than one group, it can
+    // resolve to that other (empty) group's value instead of PDF's, even
+    // though we explicitly asked for "-PDF:Keywords"/"-PDF:Subject". The
+    // write always lands correctly in the Info dictionary, so this only
+    // shows up on the read: the tag/comment looks like it was never saved
+    // the next time the folder is refreshed, even though it's still on
+    // disk. "-G" makes exiftool return fully group-qualified keys (e.g.
+    // "PDF:Keywords") so the lookup below can never be shadowed by another
+    // group's same-named tag.
+    //
+    // "-api NoPDFList=1" stops exiftool splitting Keywords into a list
+    // itself: with no comma or semicolon in the string it splits on
+    // whitespace, so a file whose only tag is "Needs Review" came back as
+    // two tags, "Needs" and "Review". parsePdfKeywords splits it instead,
+    // on commas or semicolons only, so tags can contain spaces.
+    const tags = await exiftool.read(full, ["-G", "-api", "NoPDFList=1", "-PDF:Keywords", "-PDF:Subject"]);
+    return {
+      tags: parsePdfKeywords(tags["PDF:Keywords"]),
+      comments: parseComments(tags["PDF:Subject"]),
+      warning: tags["ExifTool:Warning"] || null,
+      error: tags["ExifTool:Error"] || null,
+    };
+  }
+  const tags = await exiftool.read(full);
+  return {
+    tags: toStringArray(tags.Keywords),
+    comments: parseComments(tags.Comment),
+    warning: tags.Warning || null,
+    error: tags.Error || null,
+  };
 }
 
 async function writeFileMeta(full, ext, tags, comments) {
@@ -804,21 +830,107 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// exiftool writes the new copy of a file to "<file>_exiftool_tmp" and then
+// renames it over the original. If that last step never happens (the app is
+// closed mid-save, or OneDrive locks the file so neither the rename nor
+// exiftool's cleanup works), the temp copy is left behind, OneDrive syncs it
+// to every computer, and from then on exiftool refuses to write that file at
+// all ("Temporary file already exists").
+//
+// The stuck copy also holds whatever that save was adding, e.g. a new comment.
+// Because every later save failed, the original is still exactly what the
+// stuck save started from, so comparing the two shows exactly what the stuck
+// save changed. recoverStuckWrite reads that change back so the next save can
+// include it, then moves the temp copy out of the way.
+//
+// A temp copy younger than STUCK_TMP_MIN_AGE_MS is left alone: on the shared
+// folder it may belong to a save in progress on another computer.
+const STUCK_TMP_MIN_AGE_MS = 5 * 60 * 1000;
+
+async function recoverStuckWrite(full, ext, base) {
+  const tmpPath = `${full}_exiftool_tmp`;
+  let stat;
+  try {
+    stat = fs.statSync(tmpPath);
+  } catch {
+    return null; // no stuck temp copy: the usual case
+  }
+  if (Date.now() - stat.mtimeMs < STUCK_TMP_MIN_AGE_MS) return null;
+
+  // A damaged (e.g. half-written) temp copy reads as having no tags or
+  // comments, which would look like the stuck save removed them all. Only
+  // trust a copy exiftool reads without an error or a warning of its own.
+  let stuck = null;
+  try {
+    const raw = await readFileMetaRaw(tmpPath, ext);
+    const own = await readFileMetaRaw(full, ext);
+    if (!raw.error && (!raw.warning || raw.warning === own.warning)) stuck = raw;
+  } catch {
+    // unreadable: nothing to recover from it
+  }
+
+  // Moved into TRASH_DIR rather than deleted, so if the save that follows
+  // fails, the temp copy can be put back (see restoreStuckTmp) and nothing is
+  // lost. Another save of this file may have moved it already.
+  const trashPath = path.join(TRASH_DIR, `${crypto.randomUUID()}${ext}_exiftool_tmp`);
+  try {
+    moveFileSafe(tmpPath, trashPath);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+
+  const change = { tmpPath, trashPath, comments: [], tagsAdded: [], tagsRemoved: [] };
+  if (stuck) {
+    change.comments = stuck.comments.filter((c) => !base.comments.includes(c));
+    change.tagsAdded = stuck.tags.filter((t) => !base.tags.includes(t));
+    change.tagsRemoved = base.tags.filter((t) => !stuck.tags.includes(t));
+  }
+  return change;
+}
+
+// Puts a stuck temp copy back if the save it was moved aside for failed, so
+// its contents can still be recovered by a later save. Skipped if a new temp
+// copy has appeared there in the meantime.
+function restoreStuckTmp(change) {
+  try {
+    if (fs.existsSync(change.trashPath) && !fs.existsSync(change.tmpPath)) {
+      moveFileSafe(change.trashPath, change.tmpPath);
+    }
+  } catch {
+    // best effort: the copy stays in TRASH_DIR until the app restarts
+  }
+}
+
+function applyStuckChange(merged, change) {
+  const tags = (merged.tags || []).filter((t) => !change.tagsRemoved.includes(t));
+  for (const t of change.tagsAdded) if (!tags.includes(t)) tags.push(t);
+  const comments = [...(merged.comments || [])];
+  for (const c of change.comments) if (!comments.includes(c)) comments.push(c);
+  return { ...merged, tags, comments };
+}
+
 ipcMain.handle("update-file-meta", async (event, folder, relPath, patch) => {
   const full = path.join(folder, relPath);
   const ext = path.extname(relPath).toLowerCase();
   const current = await readFileMeta(full, ext);
-  const merged = { ...current, ...patch };
+  let merged = { ...current, ...patch };
+  const stuck = await recoverStuckWrite(full, ext, current);
+  const recovered =
+    stuck && (stuck.comments.length || stuck.tagsAdded.length || stuck.tagsRemoved.length)
+      ? { comments: stuck.comments, tagsAdded: stuck.tagsAdded, tagsRemoved: stuck.tagsRemoved }
+      : null;
+  if (recovered) merged = applyStuckChange(merged, stuck);
   let lastErr;
   for (let attempt = 0; attempt <= META_WRITE_RETRIES; attempt++) {
     try {
       await writeFileMeta(full, ext, merged.tags || [], merged.comments || []);
-      return merged;
+      return recovered ? { ...merged, recovered } : merged;
     } catch (err) {
       lastErr = err;
       if (attempt < META_WRITE_RETRIES) await delay(META_WRITE_RETRY_DELAY_MS);
     }
   }
+  if (stuck) restoreStuckTmp(stuck);
   throw lastErr;
 });
 

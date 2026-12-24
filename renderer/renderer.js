@@ -322,7 +322,8 @@ function saveFileMeta(folder, path, patch) {
 // instead of prompting to retry again.
 async function attemptSaveFileMeta(folder, path, patch, isRetry = false) {
   try {
-    await window.api.updateFileMeta(folder, path, patch);
+    const result = await window.api.updateFileMeta(folder, path, patch);
+    if (result && result.recovered) applyRecoveredMeta(folder, path, result.recovered);
   } catch (e) {
     const name = path.split("/").pop();
     if (!isRetry && confirm(`Couldn't save changes to "${name}":\n${e.message || e}\n\nRetry?`)) {
@@ -333,6 +334,25 @@ async function attemptSaveFileMeta(folder, path, patch, isRetry = false) {
     }
     throw e;
   }
+}
+
+// The main process found a save that got stuck earlier (see recoverStuckWrite
+// in main.js) and wrote its change into the file along with this one. Apply
+// that same change to the in-memory file so it shows now, and so this
+// window's next save of the file includes it instead of overwriting it. Only
+// the recovered items are added or removed: replacing the whole list with the
+// saved one could undo typing done while the save was in flight.
+function applyRecoveredMeta(folder, path, recovered) {
+  if (state.folder !== folder) return;
+  const file = state.files.find((f) => f.path === path);
+  if (!file) return;
+  const tags = file.tags.filter((t) => !recovered.tagsRemoved.includes(t));
+  for (const t of recovered.tagsAdded) if (!tags.includes(t)) tags.push(t);
+  file.tags = tags;
+  const comments = [...file.comments];
+  for (const c of recovered.comments) if (!comments.includes(c)) comments.push(c);
+  file.comments = comments;
+  render();
 }
 
 async function waitForPendingMetaWrites() {
